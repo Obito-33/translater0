@@ -8,6 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, HttpUrl
 
 import os
+import asyncio
+import uuid
 
 app = FastAPI(
     title="JESUS TRANSLATOR API",
@@ -72,6 +74,24 @@ async def test_translation(request: TranslationRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.post("/api/translate-and-voice")
+async def translate_and_voice(request: TranslationRequest):
+    try:
+        tamil = await translate_to_tamil(request.text)
+
+        os.makedirs("temp", exist_ok=True)
+        output_file = f"temp/{uuid.uuid4()}.mp3"
+
+        await asyncio.to_thread(create_voice, tamil, output_file)
+
+        return FileResponse(
+            output_file,
+            media_type="audio/mpeg",
+            filename="jesus-translator-tamil.mp3"
+        )
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/jobs")
 def create_job(request: VideoRequest):
