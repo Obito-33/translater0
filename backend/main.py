@@ -1,47 +1,56 @@
+"""FastAPI service for authorized English-to-Tamil video dubbing."""
+from __future__ import annotations
 
-from backend.voice import create_voice
-from backend.translator import translate_to_tamil
-
-from fastapi.responses import FileResponse
-from fastapi import FastAPI, HTTPException, UploadFile, File
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, HttpUrl
-
-import os
 import asyncio
-import uuid
+import os
 import shutil
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from threading import Lock
 
-app = FastAPI(
-    title="JESUS TRANSLATOR API",
-    description="English to Modern Tamil video dubbing API"
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from backend.translator import translate_to_tamil
+from backend.video_processor import (
+    combine_tamil_audio_with_video, create_video_workspace, extract_audio,
+    generate_tamil_segments, transcribe_english,
 )
+from backend.voice import create_voice
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+APP_DIR = Path(__file__).resolve().parent.parent
+TEMP_ROOT = Path(os.getenv("TEMP_DIR", "/tmp/jesus-translator"))
+TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "200")) * 1024 * 1024
+ALLOWED_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv"}
+ALLOWED_MIME = {"video/mp4", "video/quicktime", "video/webm", "video/x-matroska",
+                "application/octet-stream"}
+jobs: dict[str, dict] = {}
+jobs_lock = Lock()
 
-
-class VideoRequest(BaseModel):
-    url: HttpUrl
+app = FastAPI(title="JESUS TRANSLATOR API",
+              description="Translate authorized English videos into Modern Tamil.")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
+                   allow_methods=["*"], allow_headers=["*"])
 
 
 class TranslationRequest(BaseModel):
     text: str
 
 
+def set_job(job_id: str, **changes) -> None:
+    with jobs_lock:
+        jobs[job_id].update(changes)
+
+
 @app.get("/")
 def home():
-    return {
-        "name": "JESUS TRANSLATOR",
-        "message": "Backend is running",
-        "source_language": "English",
-        "target_language": "Modern Tamil"
-    }
+    return {"name": "JESUS TRANSLATOR", "message": "Backend is running",
+            "source_language": "English", "target_language": "Modern Tamil"}
 
 
 @app.get("/health")
@@ -50,101 +59,150 @@ def health():
 
 
 @app.post("/api/test-voice")
-def test_voice():
-    os.makedirs("temp", exist_ok=True)
-    output_file = "temp/tamil-test.mp3"
-
-    sample_text = "வணக்கம்! இது ஜீசஸ் டிரான்ஸ்லேட்டர் தமிழ் குரல் சோதனை."
-
+async def test_voice():
+    folder = tempfile.mkdtemp(prefix="voice-", dir=TEMP_ROOT)
+    output_file = str(Path(folder) / "tamil-test.mp3")
     try:
-        create_voice(sample_text, output_file)
-        return FileResponse(
-            output_file,
-            media_type="audio/mpeg",
-            filename="jesus-translator-tamil-voice.mp3"
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        await asyncio.to_thread(create_voice, "வணக்கம்! இது தமிழ் குரல் சோதனை.", output_file)
+        return FileResponse(output_file, media_type="audio/mpeg",
+                            filename="jesus-translator-tamil-voice.mp3",
+                            background=__import__("starlette.background", fromlist=["BackgroundTask"]).BackgroundTask(
+                                shutil.rmtree, folder, ignore_errors=True))
+    except Exception as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise HTTPException(status_code=502, detail=f"Tamil voice generation failed: {exc}")
 
 
 @app.post("/api/test-translation")
 async def test_translation(request: TranslationRequest):
     try:
-        tamil = await translate_to_tamil(request.text)
-        return {"translated_text": tamil}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return {"translated_text": await translate_to_tamil(request.text)}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Translation failed: {exc}")
+
 
 @app.post("/api/translate-and-voice")
 async def translate_and_voice(request: TranslationRequest):
+    folder = tempfile.mkdtemp(prefix="voice-", dir=TEMP_ROOT)
+    output_file = str(Path(folder) / "jesus-translator-tamil.mp3")
     try:
         tamil = await translate_to_tamil(request.text)
-
-        os.makedirs("temp", exist_ok=True)
-        output_file = f"temp/{uuid.uuid4()}.mp3"
-
         await asyncio.to_thread(create_voice, tamil, output_file)
+        from starlette.background import BackgroundTask
+        return FileResponse(output_file, media_type="audio/mpeg", filename=Path(output_file).name,
+                            background=BackgroundTask(shutil.rmtree, folder, ignore_errors=True))
+    except Exception as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise HTTPException(status_code=502, detail=f"Translation or voice generation failed: {exc}")
 
-        return FileResponse(
-            output_file,
-            media_type="audio/mpeg",
-            filename="jesus-translator-tamil.mp3"
-        )
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-        
-@app.post("/api/upload-video")
-async def upload_video(file: UploadFile = File(...)):
-    allowed_types = ["video/mp4", "video/webm", "video/quicktime"]
-
-    if file.content_type not in allowed_types:
-        raise HTTPException(
-            status_code=400,
-            detail="Please upload an MP4, WebM or MOV video."
-        )
-
-    os.makedirs("temp/uploads", exist_ok=True)
-
-    extension = os.path.splitext(file.filename or "")[1].lower()
-
-    if extension not in [".mp4", ".webm", ".mov"]:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported video file extension."
-        )
-
-    output_file = f"temp/uploads/{uuid.uuid4()}{extension}"
-
+async def run_job(job_id: str) -> None:
+    folder = jobs[job_id]["folder"]
+    source = jobs[job_id]["input_path"]
     try:
-        with open(output_file, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+        set_job(job_id, status="processing", stage="Extracting audio", progress=10)
+        audio = str(Path(folder) / "english.wav")
+        await asyncio.to_thread(extract_audio, source, audio)
 
-        return {
-            "message": "Video uploaded successfully",
-            "filename": os.path.basename(output_file)
-        }
+        set_job(job_id, stage="Transcribing English", progress=25)
+        segments = await asyncio.to_thread(transcribe_english, audio)
+        if not segments:
+            raise ValueError("No English speech was detected in this video.")
 
-    except Exception as e:
-        if os.path.exists(output_file):
-            os.remove(output_file)
-        raise HTTPException(status_code=500, detail=str(e))
+        set_job(job_id, stage="Translating to Tamil", progress=40)
+        # Keep actual translation progress tied to completed segments.
+        translated = []
+        for i, segment in enumerate(segments):
+            tamil = await translate_to_tamil(segment["text"])
+            translated.append({**segment, "translated_text": tamil})
+            set_job(job_id, progress=40 + int(25 * (i + 1) / len(segments)),
+                    message=f"Translated speech segment {i + 1} of {len(segments)}.")
 
+        set_job(job_id, stage="Generating Tamil voice", progress=65)
+        voiced = []
+        for i, segment in enumerate(translated):
+            voice_path = str(Path(folder) / f"tamil_{i}.mp3")
+            await asyncio.to_thread(create_voice, segment["translated_text"], voice_path)
+            voiced.append({**segment, "path": voice_path})
+            set_job(job_id, progress=65 + int(20 * (i + 1) / len(translated)),
+                    message=f"Generated Tamil voice segment {i + 1} of {len(translated)}.")
+
+        set_job(job_id, stage="Combining audio and video", progress=88)
+        output = str(Path(folder) / "tamil-dubbed.mp4")
+        await asyncio.to_thread(combine_tamil_audio_with_video, source, voiced, output)
+        set_job(job_id, status="completed", stage="Completed", progress=100,
+                message="Your Tamil video is ready.", download_url=f"/api/jobs/{job_id}/download",
+                output_path=output)
+    except Exception as exc:
+        set_job(job_id, status="failed", stage="Failed", error=str(exc),
+                message="Video processing failed. Please try a shorter or different video.")
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@app.post("/api/jobs", status_code=202)
+async def create_job(background_tasks: BackgroundTasks,
+                     file: UploadFile = File(...),
+                     authorized: bool = Form(...)):
+    if not authorized:
+        raise HTTPException(status_code=400, detail="Confirm that you own this video or have permission to translate it.")
+    filename = Path(file.filename or "").name
+    extension = Path(filename).suffix.lower()
+    if extension not in ALLOWED_EXTENSIONS or (file.content_type or "").lower() not in ALLOWED_MIME:
+        raise HTTPException(status_code=400, detail="Upload an MP4, MOV, WebM, or MKV video.")
+    job_id, folder = create_video_workspace(str(TEMP_ROOT))
+    input_path = str(Path(folder) / f"source{extension}")
+    size = 0
+    try:
+        with open(input_path, "wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail=f"Video exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit.")
+                out.write(chunk)
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     finally:
         await file.close()
 
+    with jobs_lock:
+        jobs[job_id] = {"job_id": job_id, "status": "queued", "stage": "Upload complete",
+                        "progress": 5, "message": "Video received.", "error": None,
+                        "download_url": None, "folder": folder, "input_path": input_path,
+                        "created_at": time.time()}
+    background_tasks.add_task(run_job, job_id)
+    return {"job_id": job_id, "status": "queued", "progress": 5,
+            "message": "Video received and queued."}
 
-@app.post("/api/jobs")
-def create_job(request: VideoRequest):
-    raise HTTPException(
-        status_code=501,
-        detail="Video processing pipeline is not connected yet."
-    )
+
+@app.post("/api/upload-video", status_code=202, include_in_schema=False)
+async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = File(...),
+                       authorized: bool = Form(...)):
+    return await create_job(background_tasks, file, authorized)
 
 
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str):
-    raise HTTPException(
-        status_code=404,
-        detail="Job not found."
-    )
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found or expired.")
+        return {key: job.get(key) for key in
+                ("job_id", "status", "stage", "progress", "message", "error", "download_url")}
+
+
+@app.get("/api/jobs/{job_id}/download")
+def download_job(job_id: str):
+    from starlette.background import BackgroundTask
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found or expired.")
+        if job["status"] != "completed" or not job.get("output_path"):
+            raise HTTPException(status_code=409, detail="The video is not ready to download.")
+        path = job["output_path"]
+        folder = job["folder"]
+    if not Path(path).is_file():
+        raise HTTPException(status_code=404, detail="Video file has expired.")
+    return FileResponse(path, media_type="video/mp4", filename="jesus-translator-tamil.mp4",
+                        background=BackgroundTask(shutil.rmtree, folder, ignore_errors=True))
