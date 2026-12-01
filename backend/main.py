@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import tempfile
@@ -17,8 +18,8 @@ from starlette.background import BackgroundTask
 
 from backend.translator import translate_to_tamil
 from backend.video_processor import (
-    combine_tamil_audio_with_video, create_video_workspace, extract_audio,
-    transcribe_english,
+    combine_tamil_audio_with_video, create_video_workspace,
+    transcribe_video_in_chunks,
 )
 from backend.voice import create_voice
 
@@ -42,9 +43,45 @@ class TranslationRequest(BaseModel):
     text: str
 
 
+def _persist_job(job: dict) -> None:
+    """Best-effort job state persistence on the instance filesystem."""
+    folder = Path(job["folder"])
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "job.json"
+    temporary = folder / "job.json.tmp"
+    temporary.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary, target)
+
+
+def _restore_jobs() -> None:
+    """Restore status after a process restart when the instance filesystem remains."""
+    for state_file in TEMP_ROOT.glob("*/job.json"):
+        try:
+            job = json.loads(state_file.read_text(encoding="utf-8"))
+            if job.get("status") in {"queued", "processing"}:
+                job.update(
+                    status="failed",
+                    stage="Interrupted",
+                    error="The server restarted while this video was processing. Please upload it again.",
+                    message="Processing was interrupted by a server restart."
+                )
+                _persist_job(job)
+            jobs[job["job_id"]] = job
+        except Exception as exc:
+            print(f"Could not restore job state from {state_file}: {exc}")
+
+
+_restore_jobs()
+
+
 def set_job(job_id: str, **changes) -> None:
     with jobs_lock:
-        jobs[job_id].update(changes)
+        job = jobs[job_id]
+        job.update(changes)
+        try:
+            _persist_job(job)
+        except Exception as exc:
+            print(f"Could not persist job {job_id}: {exc}")
 
 
 def remove_expired_jobs() -> None:
@@ -53,9 +90,9 @@ def remove_expired_jobs() -> None:
     with jobs_lock:
         for job_id, job in list(jobs.items()):
             if job["status"] in {"completed", "failed"} and job["created_at"] < cutoff:
-                expired.append((job_id, job["folder"]))
+                expired.append(job["folder"])
                 del jobs[job_id]
-    for _, folder in expired:
+    for folder in expired:
         shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -125,22 +162,20 @@ async def _process_job(job_id: str) -> None:
     folder = jobs[job_id]["folder"]
     source = jobs[job_id]["input_path"]
     try:
-        set_job(job_id, status="processing", stage="Extracting audio", progress=10)
-        audio = str(Path(folder) / "english.wav")
-        await asyncio.to_thread(extract_audio, source, audio)
-
-        set_job(job_id, stage="Transcribing English", progress=25)
-        segments = await asyncio.to_thread(transcribe_english, audio)
+        set_job(job_id, status="processing", stage="Transcribing English in small chunks", progress=10,
+                message="Processing audio in short chunks to reduce memory usage.")
+        segments = await asyncio.to_thread(transcribe_video_in_chunks, source, folder, 120)
         if not segments:
             raise ValueError("No English speech was detected in this video.")
 
         set_job(job_id, stage="Translating to Tamil", progress=40)
         translated = []
+        total = len(segments)
         for i, segment in enumerate(segments):
             tamil = await translate_to_tamil(segment["text"])
             translated.append({**segment, "translated_text": tamil})
-            set_job(job_id, progress=40 + int(25 * (i + 1) / len(segments)),
-                    message=f"Translated speech segment {i + 1} of {len(segments)}.")
+            set_job(job_id, progress=40 + int(25 * (i + 1) / total),
+                    message=f"Translated speech segment {i + 1} of {total}.")
 
         set_job(job_id, stage="Generating Tamil voice", progress=65)
         voiced = []
@@ -148,8 +183,8 @@ async def _process_job(job_id: str) -> None:
             voice_path = str(Path(folder) / f"tamil_{i}.mp3")
             await asyncio.to_thread(create_voice, segment["translated_text"], voice_path)
             voiced.append({**segment, "path": voice_path})
-            set_job(job_id, progress=65 + int(20 * (i + 1) / len(translated)),
-                    message=f"Generated Tamil voice segment {i + 1} of {len(translated)}.")
+            set_job(job_id, progress=65 + int(20 * (i + 1) / total),
+                    message=f"Generated Tamil voice segment {i + 1} of {total}.")
 
         set_job(job_id, stage="Combining audio and video", progress=88)
         output = str(Path(folder) / "tamil-dubbed.mp4")
@@ -159,8 +194,8 @@ async def _process_job(job_id: str) -> None:
                 output_path=output)
     except Exception as exc:
         set_job(job_id, status="failed", stage="Failed", error=str(exc),
-                message="Video processing failed. Please try a shorter or different video.")
-        shutil.rmtree(folder, ignore_errors=True)
+                message="Video processing failed. Your uploaded source is retained temporarily; please try a shorter clip.")
+        print(f"Job {job_id} failed: {type(exc).__name__}: {exc}")
 
 
 @app.post("/api/jobs", status_code=202)
@@ -191,11 +226,13 @@ async def create_job(background_tasks: BackgroundTasks,
     finally:
         await file.close()
 
+    job = {"job_id": job_id, "status": "queued", "stage": "Upload complete",
+           "progress": 5, "message": "Video received.", "error": None,
+           "download_url": None, "folder": folder, "input_path": input_path,
+           "created_at": time.time()}
     with jobs_lock:
-        jobs[job_id] = {"job_id": job_id, "status": "queued", "stage": "Upload complete",
-                        "progress": 5, "message": "Video received.", "error": None,
-                        "download_url": None, "folder": folder, "input_path": input_path,
-                        "created_at": time.time()}
+        jobs[job_id] = job
+        _persist_job(job)
     background_tasks.add_task(run_job, job_id)
     return {"job_id": job_id, "status": "queued", "progress": 5,
             "message": "Video received and queued."}
@@ -212,7 +249,7 @@ def get_job(job_id: str):
     with jobs_lock:
         job = jobs.get(job_id)
         if not job:
-            raise HTTPException(status_code=404, detail="Job not found or expired.")
+            raise HTTPException(status_code=404, detail="Job status is unavailable. The server may have restarted, or the job may have expired.")
         return {key: job.get(key) for key in
                 ("job_id", "status", "stage", "progress", "message", "error", "download_url")}
 
@@ -228,6 +265,6 @@ def download_job(job_id: str):
         path = job["output_path"]
         folder = job["folder"]
     if not Path(path).is_file():
-        raise HTTPException(status_code=404, detail="Video file has expired.")
+        raise HTTPException(status_code=404, detail="Video file has expired or the server restarted.")
     return FileResponse(path, media_type="video/mp4", filename="jesus-translator-tamil.mp4",
                         background=BackgroundTask(shutil.rmtree, folder, ignore_errors=True))
