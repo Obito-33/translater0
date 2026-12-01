@@ -1,5 +1,5 @@
 
-const API_BASE = "http://localhost:8000";
+const API_BASE = "https://jesus-translator-api.onrender.com";
 
 const videoUrl = document.getElementById("videoUrl");
 const pasteBtn = document.getElementById("pasteBtn");
