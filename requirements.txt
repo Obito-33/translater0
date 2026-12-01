@@ -4,3 +4,4 @@ pydantic
 faster-whisper
 edge-tts
 httpx
+yt-dlp
