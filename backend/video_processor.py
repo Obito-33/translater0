@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from threading import Lock
@@ -70,8 +69,8 @@ def combine_tamil_audio_with_video(video_path: str, segments: list[dict[str, Any
         command += ["-i", segment["path"]]
 
     # Measure generated speech and place every segment after the previous one if
-    # its translation runs long. This prevents overlap; the last clip is bounded
-    # to the original video duration, and video itself is never shortened.
+    # its translation runs long. This prevents overlap while retaining the
+    # original video stream and limiting Tamil audio to the source duration.
     cursor = 0.0
     filters: list[str] = []
     labels: list[str] = []
@@ -90,10 +89,9 @@ def combine_tamil_audio_with_video(video_path: str, segments: list[dict[str, Any
     filters.append("".join(labels) + f"amix=inputs={len(labels)}:duration=longest:normalize=0,atrim=duration={duration}[aout]")
     command += ["-filter_complex", ";".join(filters), "-map", "0:v:0", "-map", "[aout]",
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-t", str(duration),
-                "-movflags", "+faststart", "-shortest", output_path]
+                "-movflags", "+faststart", output_path]
     _run(command)
 
-    # Confirm both streams exist and the output duration is close to the source.
     streams = _run([FFPROBE, "-v", "error", "-show_entries", "stream=codec_type",
                     "-of", "csv=p=0", output_path]).splitlines()
     if "video" not in streams or "audio" not in streams:
