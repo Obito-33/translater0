@@ -7,3 +7,4 @@ httpx
 yt-dlp
 python-multipart
 av<19
+gTTS
