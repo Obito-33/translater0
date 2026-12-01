@@ -1,0 +1,171 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#09091a">
+  <title>JESUS TRANSLATOR | AI Tamil Dubbing</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="background-glow glow-one"></div>
+<div class="background-glow glow-two"></div>
+
+<header class="navbar">
+  <a href="#" class="brand">
+    <span class="brand-icon">✝</span>
+    <span>JESUS <b>TRANSLATOR</b></span>
+  </a>
+  <div class="nav-right">
+    <span class="online-dot"></span>
+    AI STUDIO
+  </div>
+</header>
+
+<main class="container">
+
+  <section class="hero">
+    <div class="hero-tag">✦ AI POWERED VIDEO TRANSLATION</div>
+    <h1>Every Message.<br>
+      <span>One Language.</span>
+    </h1>
+    <p class="hero-description">
+      Transform English videos into beautiful, natural Modern Tamil.
+      Let every message reach every heart.
+    </p>
+    <div class="language-flow">
+      <div class="language">🇬🇧 English</div>
+      <span class="arrow">➜</span>
+      <div class="language tamil">🇮🇳 Modern Tamil</div>
+    </div>
+  </section>
+
+  <section class="studio-card">
+
+    <div class="card-heading">
+      <div>
+        <div class="eyebrow">YOUR PERSONAL DUBBING STUDIO</div>
+        <h2>Translate your video</h2>
+      </div>
+      <div class="ai-symbol">✦ AI</div>
+    </div>
+
+    <label class="input-label" for="videoUrl">VIDEO URL</label>
+    <div class="url-box">
+      <span class="url-icon">🔗</span>
+      <input id="videoUrl" type="url"
+        placeholder="Paste your English video URL here..."
+        autocomplete="url">
+      <button class="paste-btn" id="pasteBtn">PASTE</button>
+    </div>
+
+    <div class="url-hint">
+      Supports publicly accessible direct MP4 links initially.
+    </div>
+
+    <div class="video-info">
+      <div class="info-item">
+        <span class="info-icon">🎬</span>
+        <div>
+          <strong>UP TO 60 MIN</strong>
+          <small>Video duration</small>
+        </div>
+      </div>
+      <div class="info-item">
+        <span class="info-icon">🎙️</span>
+        <div>
+          <strong>TAMIL AI VOICE</strong>
+          <small>Natural dubbing</small>
+        </div>
+      </div>
+      <div class="info-item">
+        <span class="info-icon">📥</span>
+        <div>
+          <strong>MP4 OUTPUT</strong>
+          <small>Ready to download</small>
+        </div>
+      </div>
+    </div>
+
+    <div class="translation-settings">
+      <div>
+        <label>FROM</label>
+        <div class="setting-value">🇬🇧 English</div>
+      </div>
+      <div class="setting-arrow">➜</div>
+      <div>
+        <label>TRANSLATE TO</label>
+        <div class="setting-value tamil-text">🇮🇳 Modern Tamil</div>
+      </div>
+    </div>
+
+    <button id="translateBtn" class="translate-btn">
+      <span>✦</span> Translate to Modern Tamil
+      <span class="btn-arrow">→</span>
+    </button>
+
+    <p class="privacy-note">
+      🔒 Temporary processing only. No permanent video storage.
+    </p>
+
+    <div id="progressArea" class="progress-area hidden">
+      <div class="progress-top">
+        <strong id="statusText">Preparing your video...</strong>
+        <span id="progressPercent">0%</span>
+      </div>
+      <div class="progress-track">
+        <div id="progressBar" class="progress-bar"></div>
+      </div>
+      <p id="statusDetail">Please wait while your video is processed.</p>
+    </div>
+
+    <div id="downloadArea" class="download-area hidden">
+      <div class="success-icon">✓</div>
+      <h3>Your Tamil video is ready!</h3>
+      <p>Download your translated MP4 video.</p>
+      <a id="downloadBtn" class="download-btn" href="#">
+        ⬇ Download Tamil Video
+      </a>
+    </div>
+
+    <div id="errorMessage" class="error-message hidden"></div>
+
+  </section>
+
+  <section class="steps-section">
+    <h2>Simple. Powerful. Meaningful.</h2>
+    <div class="steps-grid">
+      <div class="step-card">
+        <span>01</span>
+        <div class="step-icon">🔗</div>
+        <h3>Paste URL</h3>
+        <p>Enter your supported English video link.</p>
+      </div>
+      <div class="step-card">
+        <span>02</span>
+        <div class="step-icon">✦</div>
+        <h3>AI Translates</h3>
+        <p>English speech becomes natural Modern Tamil.</p>
+      </div>
+      <div class="step-card">
+        <span>03</span>
+        <div class="step-icon">🎧</div>
+        <h3>Download</h3>
+        <p>Get your final Tamil dubbed video.</p>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="footer-cross">✝</div>
+  <p>JESUS TRANSLATOR</p>
+  <small>Sharing messages. Connecting hearts. © 2026</small>
+</footer>
+
+<script src="script.js"></script>
+</body>
+</html>
