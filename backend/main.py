@@ -93,6 +93,46 @@ async def translate_and_voice(request: TranslationRequest):
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+        
+@app.post("/api/upload-video")
+async def upload_video(file: UploadFile = File(...)):
+    allowed_types = ["video/mp4", "video/webm", "video/quicktime"]
+
+    if file.content_type not in allowed_types:
+        raise HTTPException(
+            status_code=400,
+            detail="Please upload an MP4, WebM or MOV video."
+        )
+
+    os.makedirs("temp/uploads", exist_ok=True)
+
+    extension = os.path.splitext(file.filename or "")[1].lower()
+
+    if extension not in [".mp4", ".webm", ".mov"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported video file extension."
+        )
+
+    output_file = f"temp/uploads/{uuid.uuid4()}{extension}"
+
+    try:
+        with open(output_file, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        return {
+            "message": "Video uploaded successfully",
+            "filename": os.path.basename(output_file)
+        }
+
+    except Exception as e:
+        if os.path.exists(output_file):
+            os.remove(output_file)
+        raise HTTPException(status_code=500, detail=str(e))
+
+    finally:
+        await file.close()
+
 
 @app.post("/api/jobs")
 def create_job(request: VideoRequest):
