@@ -3,7 +3,7 @@ from backend.voice import create_voice
 from backend.translator import translate_to_tamil
 
 from fastapi.responses import FileResponse
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, HttpUrl
 
