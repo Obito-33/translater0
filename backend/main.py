@@ -59,10 +59,19 @@ def remove_expired_jobs() -> None:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-@app.get("/")
+WEB_ROOT = Path(__file__).resolve().parent.parent
+
+@app.get("/", include_in_schema=False)
 def home():
-    return {"name": "JESUS TRANSLATOR", "message": "Backend is running",
-            "source_language": "English", "target_language": "Modern Tamil"}
+    return FileResponse(WEB_ROOT / "index.html", media_type="text/html")
+
+@app.get("/style.css", include_in_schema=False)
+def website_styles():
+    return FileResponse(WEB_ROOT / "style.css", media_type="text/css")
+
+@app.get("/script.js", include_in_schema=False)
+def website_script():
+    return FileResponse(WEB_ROOT / "script.js", media_type="application/javascript")
 
 
 @app.get("/health")
