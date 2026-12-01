@@ -10,6 +10,7 @@ from pydantic import BaseModel, HttpUrl
 import os
 import asyncio
 import uuid
+import shutil
 
 app = FastAPI(
     title="JESUS TRANSLATOR API",
