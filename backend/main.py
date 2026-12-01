@@ -1,4 +1,5 @@
-
+from backend.voice import create_voice
+from fastapi.responses import FileResponse
 import os
 import uuid
 
@@ -35,6 +36,24 @@ def home():
 @app.get("/health")
 def health():
     return {"status": "healthy"}
+@app.post("/api/test-voice")
+def test_voice():
+    os.makedirs("temp", exist_ok=True)
+
+    output_file = "temp/tamil-test.mp3"
+    sample_text = "வணக்கம்! இது ஜீசஸ் டிரான்ஸ்லேட்டர் தமிழ் குரல் சோதனை. நீங்கள் எளிதாகப் புரிந்துகொள்ளும் வகையில் தமிழில் பேசுவோம்."
+
+    try:
+        create_voice(sample_text, output_file)
+        return FileResponse(
+            output_file,
+            media_type="audio/mpeg",
+            filename="jesus-translator-tamil-voice.mp3"
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 
 @app.post("/api/jobs")
 def create_job(request: VideoRequest):
