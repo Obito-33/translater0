@@ -83,3 +83,44 @@ def create_video_workspace():
         })
 
     return results
+
+def combine_tamil_audio_with_video(video_path, segments, output_path):
+    if not segments:
+        raise ValueError("No Tamil audio segments found")
+
+    command = ["ffmpeg", "-y", "-i", video_path]
+
+    for segment in segments:
+        command.extend(["-i", segment["path"]])
+
+    filters = []
+
+    for index, segment in enumerate(segments):
+        delay = max(0, int(segment["start"] * 1000))
+
+        filters.append(
+            f"[{index + 1}:a]adelay={delay}|{delay}[a{index}]"
+        )
+
+    inputs = "".join(
+        f"[a{index}]" for index in range(len(segments))
+    )
+
+    filters.append(
+        f"{inputs}amix=inputs={len(segments)}:duration=longest[aout]"
+    )
+
+    command.extend([
+        "-filter_complex", ";".join(filters),
+        "-map", "0:v:0",
+        "-map", "[aout]",
+        "-c:v", "copy",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-shortest",
+        output_path
+    ])
+
+    subprocess.run(command, check=True)
+
+    return output_path
