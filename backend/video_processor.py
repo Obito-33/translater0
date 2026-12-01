@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+import wave
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -33,11 +34,6 @@ def media_duration(path: str | Path) -> float:
     return float(output.strip())
 
 
-def extract_audio(video_path: str, audio_path: str) -> None:
-    _run([FFMPEG, "-y", "-threads", "1", "-i", video_path, "-vn", "-ac", "1", "-ar", "16000",
-          "-c:a", "pcm_s16le", audio_path])
-
-
 def transcribe_english(audio_path: str) -> list[dict[str, Any]]:
     global _model
     with _model_lock:
@@ -62,19 +58,13 @@ def transcribe_video_in_chunks(video_path: str, work_folder: str,
     start = 0.0
     while start < duration:
         length = min(float(chunk_seconds), duration - start)
-        _run([
-            FFMPEG, "-y", "-threads", "1", "-ss", str(start), "-i", video_path,
-            "-t", str(length), "-vn", "-ac", "1", "-ar", "16000",
-            "-c:a", "pcm_s16le", str(chunk_path)
-        ])
+        _run([FFMPEG, "-y", "-threads", "1", "-ss", str(start), "-i", video_path,
+              "-t", str(length), "-vn", "-ac", "1", "-ar", "16000",
+              "-c:a", "pcm_s16le", str(chunk_path)])
         try:
-            chunk_segments = transcribe_english(str(chunk_path))
-            for segment in chunk_segments:
-                all_segments.append({
-                    **segment,
-                    "start": segment["start"] + start,
-                    "end": segment["end"] + start,
-                })
+            for segment in transcribe_english(str(chunk_path)):
+                all_segments.append({**segment, "start": segment["start"] + start,
+                                     "end": segment["end"] + start})
         finally:
             chunk_path.unlink(missing_ok=True)
         start += length
@@ -95,35 +85,51 @@ async def generate_tamil_segments(segments: list[dict[str, Any]], output_folder:
 
 
 def combine_tamil_audio_with_video(video_path: str, segments: list[dict[str, Any]], output_path: str) -> str:
+    """Build one dubbed audio track sequentially; avoid a huge multi-input FFmpeg filter graph."""
     if not segments:
         raise ValueError("No English speech was detected, so no Tamil audio could be created.")
-    duration = media_duration(video_path)
-    command = [FFMPEG, "-y", "-threads", "1", "-i", video_path]
-    for segment in segments:
-        command += ["-i", segment["path"]]
 
+    duration = media_duration(video_path)
+    sample_rate, sample_width = 24000, 2
+    timeline_path = str(Path(output_path).with_name("tamil_timeline.wav"))
+    silence = b"\\x00" * (sample_rate * sample_width)
     cursor = 0.0
-    filters: list[str] = []
-    labels: list[str] = []
-    for index, segment in enumerate(segments):
-        clip_duration = media_duration(segment["path"])
-        start = max(float(segment["start"]), cursor)
-        cursor = start + clip_duration
-        if start >= duration:
-            continue
-        delay = max(0, round(start * 1000))
-        label = f"a{index}"
-        filters.append(f"[{index + 1}:a]adelay={delay}:all=1,apad,atrim=duration={duration}[{label}]")
-        labels.append(f"[{label}]")
-    if not labels:
-        raise ValueError("Generated Tamil speech falls outside the video duration.")
-    filters.append("".join(labels) + f"amix=inputs={len(labels)}:duration=longest:normalize=0,atrim=duration={duration}[aout]")
-    command += ["-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
-                "-map", "0:v:0", "-map", "[aout]", "-c:v", "libx264",
-                "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "128k", "-t", str(duration),
-                "-movflags", "+faststart", output_path]
-    _run(command)
+
+    with wave.open(timeline_path, "wb") as timeline:
+        timeline.setnchannels(1)
+        timeline.setsampwidth(sample_width)
+        timeline.setframerate(sample_rate)
+        for segment in segments:
+            start = max(float(segment["start"]), cursor)
+            if start >= duration:
+                break
+            gap_frames = max(0, round((start - cursor) * sample_rate))
+            while gap_frames:
+                frames = min(gap_frames, sample_rate)
+                timeline.writeframesraw(silence[:frames * sample_width])
+                gap_frames -= frames
+
+            decoded = subprocess.run(
+                [FFMPEG, "-v", "error", "-threads", "1", "-i", segment["path"],
+                 "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1",
+                 "-ar", str(sample_rate), "pipe:1"],
+                check=True, capture_output=True, timeout=300,
+                env={**os.environ, "OMP_NUM_THREADS": "1"}
+            ).stdout
+            decoded = decoded[:max(0, int((duration - start) * sample_rate) * sample_width)]
+            timeline.writeframesraw(decoded)
+            cursor = start + len(decoded) / (sample_rate * sample_width)
+
+        remaining = max(0, round((duration - cursor) * sample_rate))
+        while remaining:
+            frames = min(remaining, sample_rate)
+            timeline.writeframesraw(silence[:frames * sample_width])
+            remaining -= frames
+
+    _run([FFMPEG, "-y", "-threads", "1", "-i", video_path, "-i", timeline_path,
+          "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-preset", "ultrafast",
+          "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+          "-t", str(duration), "-movflags", "+faststart", output_path])
 
     streams = _run([FFPROBE, "-v", "error", "-show_entries", "stream=codec_type",
                     "-of", "csv=p=0", output_path]).splitlines()
