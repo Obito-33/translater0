@@ -168,23 +168,20 @@ async def _process_job(job_id: str) -> None:
         if not segments:
             raise ValueError("No English speech was detected in this video.")
 
-        set_job(job_id, stage="Translating to Tamil", progress=40)
-        translated = []
         total = len(segments)
-        for i, segment in enumerate(segments):
-            tamil = await translate_to_tamil(segment["text"])
-            translated.append({**segment, "translated_text": tamil})
-            set_job(job_id, progress=40 + int(25 * (i + 1) / total),
-                    message=f"Translated speech segment {i + 1} of {total}.")
-
-        set_job(job_id, stage="Generating Tamil voice", progress=65)
         voiced = []
-        for i, segment in enumerate(translated):
+        for i, segment in enumerate(segments):
+            set_job(job_id, stage="Translating and generating Tamil voice",
+                    progress=40 + int(45 * i / total),
+                    message=f"Translating speech segment {i + 1} of {total}.")
+            tamil = await translate_to_tamil(segment["text"])
+            if not tamil.strip():
+                continue
             voice_path = str(Path(folder) / f"tamil_{i}.mp3")
-            await asyncio.to_thread(create_voice, segment["translated_text"], voice_path)
-            voiced.append({**segment, "path": voice_path})
-            set_job(job_id, progress=65 + int(20 * (i + 1) / total),
-                    message=f"Generated Tamil voice segment {i + 1} of {total}.")
+            await asyncio.to_thread(create_voice, tamil, voice_path)
+            voiced.append({**segment, "translated_text": tamil.strip(), "path": voice_path})
+            set_job(job_id, progress=40 + int(45 * (i + 1) / total),
+                    message=f"Translated and voiced segment {i + 1} of {total}.")
 
         set_job(job_id, stage="Combining audio and video", progress=88)
         output = str(Path(folder) / "tamil-dubbed.mp4")
