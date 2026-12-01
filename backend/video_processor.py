@@ -47,7 +47,7 @@ def transcribe_english(audio_path: str) -> list[dict[str, Any]]:
         model = _model
     segments, _ = model.transcribe(
         audio_path, language="en", vad_filter=True, beam_size=1, best_of=1,
-        condition_on_previous_text=False, temperature=0, cpu_threads=1, num_workers=1
+        condition_on_previous_text=False, temperature=0
     )
     return [{"start": float(s.start), "end": float(s.end), "text": s.text.strip()}
             for s in segments if s.text.strip()]
