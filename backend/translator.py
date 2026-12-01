@@ -1,3 +1,4 @@
+
 import os
 import httpx
 
@@ -9,8 +10,7 @@ async def translate_to_tamil(text: str) -> str:
 
     url = (
         "https://generativelanguage.googleapis.com/v1beta/"
-        "models/gemini-2.5-flash:generateContent"
-        f"?key={api_key}"
+        "models/gemini-3.5-flash-lite:generateContent"
     )
 
     prompt = f"""
@@ -27,6 +27,7 @@ async def translate_to_tamil(text: str) -> str:
     async with httpx.AsyncClient(timeout=60) as client:
         response = await client.post(
             url,
+            headers={"x-goog-api-key": api_key},
             json={
                 "contents": [
                     {"parts": [{"text": prompt}]}
@@ -35,7 +36,5 @@ async def translate_to_tamil(text: str) -> str:
         )
 
     response.raise_for_status()
-
     data = response.json()
-
     return data["candidates"][0]["content"]["parts"][0]["text"]
