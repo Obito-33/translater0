@@ -70,7 +70,7 @@ def combine_tamil_audio_with_video(video_path: str, segments: list[dict[str, Any
 
     # Measure generated speech and place every segment after the previous one if
     # its translation runs long. This prevents overlap while retaining the
-    # original video stream and limiting Tamil audio to the source duration.
+    # original video duration and replacing its original soundtrack.
     cursor = 0.0
     filters: list[str] = []
     labels: list[str] = []
@@ -88,8 +88,9 @@ def combine_tamil_audio_with_video(video_path: str, segments: list[dict[str, Any
         raise ValueError("Generated Tamil speech falls outside the video duration.")
     filters.append("".join(labels) + f"amix=inputs={len(labels)}:duration=longest:normalize=0,atrim=duration={duration}[aout]")
     command += ["-filter_complex", ";".join(filters), "-map", "0:v:0", "-map", "[aout]",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-t", str(duration),
-                "-movflags", "+faststart", output_path]
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "160k", "-t", str(duration), "-movflags", "+faststart",
+                output_path]
     _run(command)
 
     streams = _run([FFPROBE, "-v", "error", "-show_entries", "stream=codec_type",
