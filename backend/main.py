@@ -6,7 +6,6 @@ import os
 import shutil
 import tempfile
 import time
-import uuid
 from pathlib import Path
 from threading import Lock
 
@@ -14,15 +13,15 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadF
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from backend.translator import translate_to_tamil
 from backend.video_processor import (
     combine_tamil_audio_with_video, create_video_workspace, extract_audio,
-    generate_tamil_segments, transcribe_english,
+    transcribe_english,
 )
 from backend.voice import create_voice
 
-APP_DIR = Path(__file__).resolve().parent.parent
 TEMP_ROOT = Path(os.getenv("TEMP_DIR", "/tmp/jesus-translator"))
 TEMP_ROOT.mkdir(parents=True, exist_ok=True)
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "200")) * 1024 * 1024
@@ -31,6 +30,7 @@ ALLOWED_MIME = {"video/mp4", "video/quicktime", "video/webm", "video/x-matroska"
                 "application/octet-stream"}
 jobs: dict[str, dict] = {}
 jobs_lock = Lock()
+processing_lock = asyncio.Semaphore(1)
 
 app = FastAPI(title="JESUS TRANSLATOR API",
               description="Translate authorized English videos into Modern Tamil.")
@@ -45,6 +45,18 @@ class TranslationRequest(BaseModel):
 def set_job(job_id: str, **changes) -> None:
     with jobs_lock:
         jobs[job_id].update(changes)
+
+
+def remove_expired_jobs() -> None:
+    cutoff = time.time() - 24 * 60 * 60
+    expired = []
+    with jobs_lock:
+        for job_id, job in list(jobs.items()):
+            if job["status"] in {"completed", "failed"} and job["created_at"] < cutoff:
+                expired.append((job_id, job["folder"]))
+                del jobs[job_id]
+    for _, folder in expired:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 @app.get("/")
@@ -66,8 +78,7 @@ async def test_voice():
         await asyncio.to_thread(create_voice, "வணக்கம்! இது தமிழ் குரல் சோதனை.", output_file)
         return FileResponse(output_file, media_type="audio/mpeg",
                             filename="jesus-translator-tamil-voice.mp3",
-                            background=__import__("starlette.background", fromlist=["BackgroundTask"]).BackgroundTask(
-                                shutil.rmtree, folder, ignore_errors=True))
+                            background=BackgroundTask(shutil.rmtree, folder, ignore_errors=True))
     except Exception as exc:
         shutil.rmtree(folder, ignore_errors=True)
         raise HTTPException(status_code=502, detail=f"Tamil voice generation failed: {exc}")
@@ -88,7 +99,6 @@ async def translate_and_voice(request: TranslationRequest):
     try:
         tamil = await translate_to_tamil(request.text)
         await asyncio.to_thread(create_voice, tamil, output_file)
-        from starlette.background import BackgroundTask
         return FileResponse(output_file, media_type="audio/mpeg", filename=Path(output_file).name,
                             background=BackgroundTask(shutil.rmtree, folder, ignore_errors=True))
     except Exception as exc:
@@ -97,6 +107,12 @@ async def translate_and_voice(request: TranslationRequest):
 
 
 async def run_job(job_id: str) -> None:
+    # One active transcode protects the small CPU/memory budget of a single instance.
+    async with processing_lock:
+        await _process_job(job_id)
+
+
+async def _process_job(job_id: str) -> None:
     folder = jobs[job_id]["folder"]
     source = jobs[job_id]["input_path"]
     try:
@@ -110,7 +126,6 @@ async def run_job(job_id: str) -> None:
             raise ValueError("No English speech was detected in this video.")
 
         set_job(job_id, stage="Translating to Tamil", progress=40)
-        # Keep actual translation progress tied to completed segments.
         translated = []
         for i, segment in enumerate(segments):
             tamil = await translate_to_tamil(segment["text"])
@@ -149,6 +164,8 @@ async def create_job(background_tasks: BackgroundTasks,
     extension = Path(filename).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS or (file.content_type or "").lower() not in ALLOWED_MIME:
         raise HTTPException(status_code=400, detail="Upload an MP4, MOV, WebM, or MKV video.")
+
+    remove_expired_jobs()
     job_id, folder = create_video_workspace(str(TEMP_ROOT))
     input_path = str(Path(folder) / f"source{extension}")
     size = 0
@@ -193,7 +210,6 @@ def get_job(job_id: str):
 
 @app.get("/api/jobs/{job_id}/download")
 def download_job(job_id: str):
-    from starlette.background import BackgroundTask
     with jobs_lock:
         job = jobs.get(job_id)
         if not job:
