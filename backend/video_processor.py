@@ -2,7 +2,9 @@
 import os
 import subprocess
 import uuid
-
+import asyncio
+from backend.voice import create_voice
+from backend.translator import translate_to_tamil
 from faster_whisper import WhisperModel
 
 
@@ -48,3 +50,36 @@ def create_video_workspace():
     folder = os.path.join("temp", job_id)
     os.makedirs(folder, exist_ok=True)
     return job_id, folder
+    
+    async def generate_tamil_segments(segments, output_folder):
+    os.makedirs(output_folder, exist_ok=True)
+
+    results = []
+
+    for index, segment in enumerate(segments):
+        english_text = segment["text"].strip()
+
+        if not english_text:
+            continue
+
+        tamil_text = await translate_to_tamil(english_text)
+
+        output_file = os.path.join(
+            output_folder,
+            f"tamil_{index}.mp3"
+        )
+
+        await asyncio.to_thread(
+            create_voice,
+            tamil_text,
+            output_file
+        )
+
+        results.append({
+            "start": segment["start"],
+            "end": segment["end"],
+            "path": output_file,
+            "text": tamil_text
+        })
+
+    return results
