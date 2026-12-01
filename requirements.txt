@@ -6,3 +6,4 @@ edge-tts
 httpx
 yt-dlp
 python-multipart
+av<19
