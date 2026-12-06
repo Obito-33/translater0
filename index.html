@@ -20,6 +20,30 @@
     <p class="hero-description">Transform English videos into beautiful, natural Modern Tamil. Let every message reach every heart.</p>
     <div class="language-flow"><div class="language">🇬🇧 English</div><span class="arrow">➜</span><div class="language tamil">🇮🇳 Modern Tamil</div></div>
   </section>
+  <section class="studio-card audio-studio-card">
+    <div class="card-heading"><div><div class="eyebrow">NEW · AUDIO DUBBING STUDIO</div><h2>English MP3 to Tamil MP3</h2></div><div class="ai-symbol">✦ MP3</div></div>
+    <label class="input-label" for="audioFile">ENGLISH MP3 FILE</label>
+    <div class="url-box"><span class="url-icon">🎧</span><input id="audioFile" type="file" accept=".mp3,audio/mpeg" aria-describedby="audioUploadHint"></div>
+    <div id="audioUploadHint" class="url-hint">MP3 audio only · Maximum 200 MB · 1-hour processing is a target, not guaranteed on free hosting.</div>
+    <div class="video-info">
+      <div class="info-item"><span class="info-icon">🇬🇧</span><div><strong>ENGLISH INPUT</strong><small>Speech recognition</small></div></div>
+      <div class="info-item"><span class="info-icon">🗣️</span><div><strong>MODERN TAMIL</strong><small>Natural spoken translation</small></div></div>
+      <div class="info-item"><span class="info-icon">🎙️</span><div><strong>MALE TAMIL VOICE</strong><small>Single voice output</small></div></div>
+    </div>
+    <label class="permission-label"><input id="audioPermissionCheck" type="checkbox"> I own this audio or have permission to translate it.</label>
+    <button id="audioTranslateBtn" class="translate-btn" type="button"><span>✦</span> Dub MP3 into Tamil <span class="btn-arrow">→</span></button>
+    <p class="privacy-note">🔒 Audio is temporarily processed and removed after download.</p>
+    <div id="audioProgressArea" class="progress-area hidden" aria-live="polite">
+      <div class="progress-top"><strong id="audioStatusText">Preparing your MP3...</strong><span id="audioProgressPercent">0%</span></div>
+      <div class="progress-track"><div id="audioProgressBar" class="progress-bar"></div></div>
+      <p id="audioStatusDetail">Please wait while your Tamil audio is generated.</p>
+    </div>
+    <div id="audioDownloadArea" class="download-area hidden">
+      <div class="success-icon">✓</div><h3>Your Tamil MP3 is ready!</h3><p>Download the separate Tamil audio file.</p>
+      <a id="audioDownloadBtn" class="download-btn" href="#">⬇ Download Tamil MP3</a>
+    </div>
+    <div id="audioErrorMessage" class="error-message hidden" role="alert"></div>
+  </section>
   <section class="studio-card">
     <div class="card-heading"><div><div class="eyebrow">YOUR PERSONAL DUBBING STUDIO</div><h2>Translate your video</h2></div><div class="ai-symbol">✦ AI</div></div>
     <label class="input-label" for="videoFile">VIDEO FILE</label>
@@ -34,7 +58,7 @@
       <div><label>FROM</label><div class="setting-value">🇬🇧 English</div></div><div class="setting-arrow">➜</div>
       <div><label>TRANSLATE TO</label><div class="setting-value tamil-text">🇮🇳 Modern Tamil</div></div>
     </div>
-    <label style="display:flex;gap:10px;align-items:flex-start;color:#aaa8cb;font-size:12px;line-height:1.5;margin:0 0 18px">
+    <label class="permission-label">
       <input id="permissionCheck" type="checkbox" style="margin-top:2px">
       I own this video or have permission to download and translate it.
     </label>
