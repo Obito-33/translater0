@@ -596,3 +596,33 @@ footer small {
     font-size: 11px;
   }
 }
+
+
+/* MP3 dubbing studio additions */
+.audio-studio-card {
+  margin-bottom: 28px;
+  border-color: rgba(66,217,245,.28);
+}
+.permission-label {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  color: #aaa8cb;
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 0 0 18px;
+}
+.permission-label input {
+  margin-top: 2px;
+  accent-color: var(--cyan);
+}
+.audio-studio-card .url-box input {
+  cursor: pointer;
+}
+.audio-studio-card .translate-btn {
+  background: linear-gradient(100deg,#176f94,#287fc2,#32bce5);
+  box-shadow: 0 10px 30px #1c9ec444;
+}
+.audio-studio-card .translate-btn:hover {
+  box-shadow: 0 15px 40px #1c9ec466;
+}
