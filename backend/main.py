@@ -21,6 +21,7 @@ from backend.video_processor import (
     combine_tamil_audio_with_video, create_video_workspace,
     transcribe_video_in_chunks,
 )
+from backend.audio_processor import transcribe_audio_in_chunks, concatenate_dubbed_segments
 from backend.voice import create_voice
 
 TEMP_ROOT = Path(os.getenv("TEMP_DIR", "/tmp/jesus-translator"))
@@ -29,6 +30,9 @@ MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "200")) * 1024 * 1024
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv"}
 ALLOWED_MIME = {"video/mp4", "video/quicktime", "video/webm", "video/x-matroska",
                 "application/octet-stream"}
+ALLOWED_AUDIO_MIME = {"audio/mpeg", "audio/mp3", "audio/x-mpeg", "audio/mpeg3",
+                      "audio/x-mpeg-3", "application/octet-stream"}
+MAX_AUDIO_UPLOAD_BYTES = int(os.getenv("MAX_AUDIO_UPLOAD_MB", "200")) * 1024 * 1024
 jobs: dict[str, dict] = {}
 jobs_lock = Lock()
 processing_lock = asyncio.Semaphore(1)
@@ -193,6 +197,107 @@ async def _process_job(job_id: str) -> None:
         set_job(job_id, status="failed", stage="Failed", error=str(exc),
                 message="Video processing failed. Your uploaded source is retained temporarily; please try a shorter clip.")
         print(f"Job {job_id} failed: {type(exc).__name__}: {exc}")
+
+
+
+async def run_audio_job(job_id: str) -> None:
+    async with processing_lock:
+        await _process_audio_job(job_id)
+
+
+async def _process_audio_job(job_id: str) -> None:
+    folder = jobs[job_id]["folder"]
+    source = jobs[job_id]["input_path"]
+    try:
+        set_job(job_id, status="processing", stage="Transcribing English audio",
+                progress=10, message="Splitting the MP3 into short chunks to limit memory use.")
+        segments = await asyncio.to_thread(transcribe_audio_in_chunks, source, folder, 120)
+        if not segments:
+            raise ValueError("No English speech was detected in this MP3.")
+
+        voiced = []
+        total = len(segments)
+        for i, segment in enumerate(segments):
+            set_job(job_id, stage="Translating into spoken Tamil and generating male voice",
+                    progress=15 + int(75 * i / total),
+                    message=f"Processing speech segment {i + 1} of {total}.")
+            tamil = await translate_to_tamil(segment["text"])
+            if not tamil.strip():
+                continue
+            voice_path = str(Path(folder) / f"tamil_{i}.mp3")
+            await asyncio.to_thread(create_voice, tamil, voice_path)
+            voiced.append({**segment, "translated_text": tamil.strip(), "path": voice_path})
+            set_job(job_id, progress=15 + int(75 * (i + 1) / total),
+                    message=f"Translated and voiced segment {i + 1} of {total}.")
+
+        if not voiced:
+            raise ValueError("Tamil audio could not be generated from the detected speech.")
+        set_job(job_id, stage="Joining Tamil speech into one MP3", progress=93,
+                message="Combining the generated Tamil voice segments.")
+        output = str(Path(folder) / "tamil-dubbed.mp3")
+        await asyncio.to_thread(concatenate_dubbed_segments, voiced, output, folder)
+        set_job(job_id, status="completed", stage="Completed", progress=100,
+                message="Your Tamil MP3 is ready.", download_url=f"/api/audio-jobs/{job_id}/download",
+                output_path=output, output_type="audio")
+    except Exception as exc:
+        set_job(job_id, status="failed", stage="Failed", error=str(exc),
+                message="MP3 dubbing failed. Please try a shorter audio file.")
+        print(f"Audio job {job_id} failed: {type(exc).__name__}: {exc}")
+
+
+@app.post("/api/audio-jobs", status_code=202)
+async def create_audio_job(background_tasks: BackgroundTasks,
+                           file: UploadFile = File(...),
+                           authorized: bool = Form(...)):
+    if not authorized:
+        raise HTTPException(status_code=400, detail="Confirm that you own this audio or have permission to translate it.")
+    filename = Path(file.filename or "").name
+    extension = Path(filename).suffix.lower()
+    if extension != ".mp3" or (file.content_type or "").lower() not in ALLOWED_AUDIO_MIME:
+        raise HTTPException(status_code=400, detail="Upload an MP3 audio file.")
+    remove_expired_jobs()
+    job_id, folder = create_video_workspace(str(TEMP_ROOT))
+    input_path = str(Path(folder) / "source.mp3")
+    size = 0
+    try:
+        with open(input_path, "wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_AUDIO_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail=f"MP3 exceeds the {MAX_AUDIO_UPLOAD_BYTES // (1024 * 1024)} MB upload limit.")
+                out.write(chunk)
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    finally:
+        await file.close()
+
+    job = {"job_id": job_id, "status": "queued", "stage": "Upload complete",
+           "progress": 5, "message": "MP3 received and queued.", "error": None,
+           "download_url": None, "folder": folder, "input_path": input_path,
+           "created_at": time.time(), "output_type": "audio"}
+    with jobs_lock:
+        jobs[job_id] = job
+        _persist_job(job)
+    background_tasks.add_task(run_audio_job, job_id)
+    return {"job_id": job_id, "status": "queued", "progress": 5,
+            "message": "MP3 received and queued."}
+
+
+@app.get("/api/audio-jobs/{job_id}/download")
+def download_audio_job(job_id: str):
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Audio job not found or expired.")
+        if job["status"] != "completed" or not job.get("output_path"):
+            raise HTTPException(status_code=409, detail="The Tamil MP3 is not ready to download.")
+        path = job["output_path"]
+        folder = job["folder"]
+    if not Path(path).is_file():
+        raise HTTPException(status_code=404, detail="Tamil MP3 has expired or the server restarted.")
+    return FileResponse(path, media_type="audio/mpeg", filename="jesus-translator-tamil.mp3",
+                        background=BackgroundTask(shutil.rmtree, folder, ignore_errors=True))
 
 
 @app.post("/api/jobs", status_code=202)
