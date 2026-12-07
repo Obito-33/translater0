@@ -215,6 +215,8 @@ async function startAudioDubbing() {
   }
 }
 audioTranslateBtn.addEventListener("click", startAudioDubbing);
+downloadBtn.addEventListener("click", () => localStorage.removeItem(VIDEO_JOB_STORAGE_KEY));
+audioDownloadBtn.addEventListener("click", () => localStorage.removeItem(AUDIO_JOB_STORAGE_KEY));
 
 
 // Restore in-progress job tracking after a page refresh or accidental tab close.
