@@ -47,6 +47,15 @@ class TranslationRequest(BaseModel):
     text: str
 
 
+@app.on_event("startup")
+async def resume_interrupted_audio_jobs() -> None:
+    """Resume checkpointed MP3 jobs when their source files are on persistent storage."""
+    for job_id, job in list(jobs.items()):
+        if (job.get("status") == "queued" and job.get("output_type") == "audio"
+                and Path(job.get("input_path", "")).is_file()):
+            asyncio.create_task(run_audio_job(job_id))
+
+
 def _persist_job(job: dict) -> None:
     """Best-effort job state persistence on the instance filesystem."""
     folder = Path(job["folder"])
@@ -58,17 +67,26 @@ def _persist_job(job: dict) -> None:
 
 
 def _restore_jobs() -> None:
-    """Restore status after a process restart when the instance filesystem remains."""
+    """Restore jobs and re-queue resumable MP3 work after process restarts."""
     for state_file in TEMP_ROOT.glob("*/job.json"):
         try:
             job = json.loads(state_file.read_text(encoding="utf-8"))
             if job.get("status") in {"queued", "processing"}:
-                job.update(
-                    status="failed",
-                    stage="Interrupted",
-                    error="The server restarted while this video was processing. Please upload it again.",
-                    message="Processing was interrupted by a server restart."
-                )
+                source_exists = Path(job.get("input_path", "")).is_file()
+                if job.get("output_type") == "audio" and source_exists:
+                    job.update(
+                        status="queued",
+                        stage="Recovering interrupted MP3 job",
+                        error=None,
+                        message="The server restarted. Resuming from the last saved checkpoint."
+                    )
+                else:
+                    job.update(
+                        status="failed",
+                        stage="Interrupted",
+                        error="The server restarted and this job cannot be resumed. Please upload it again.",
+                        message="Processing was interrupted. The uploaded file may not be available."
+                    )
                 _persist_job(job)
             jobs[job["job_id"]] = job
         except Exception as exc:
@@ -209,29 +227,52 @@ async def _process_audio_job(job_id: str) -> None:
     folder = jobs[job_id]["folder"]
     source = jobs[job_id]["input_path"]
     try:
-        set_job(job_id, status="processing", stage="Transcribing English audio",
-                progress=10, message="Splitting the MP3 into short chunks to limit memory use.")
-        segments = await asyncio.to_thread(transcribe_audio_in_chunks, source, folder, 120)
+        existing_segments = jobs[job_id].get("segments", [])
+        transcription_complete = jobs[job_id].get("transcription_complete", False)
+        if not transcription_complete:
+            set_job(job_id, status="processing", stage="Transcribing English audio",
+                    progress=10, message="Transcribing in short chunks and saving each completed chunk.")
+            def save_transcription_chunk(chunk_segments: list[dict], chunk_index: int) -> None:
+                current = list(jobs[job_id].get("segments", []))
+                current.extend(chunk_segments)
+                set_job(job_id, segments=current, transcription_chunk=chunk_index + 1,
+                        message=f"Transcribed audio chunk {chunk_index + 1}; checkpoint saved.")
+            segments = await asyncio.to_thread(
+                transcribe_audio_in_chunks, source, folder, 120,
+                existing_segments, save_transcription_chunk
+            )
+            set_job(job_id, segments=segments, transcription_complete=True)
+        else:
+            segments = existing_segments
+
         if not segments:
             raise ValueError("No English speech was detected in this MP3.")
 
-        voiced = []
+        voiced = list(jobs[job_id].get("voiced_segments", []))
+        completed_indices = {item.get("segment_index") for item in voiced
+                             if Path(item.get("path", "")).is_file()}
         total = len(segments)
         for i, segment in enumerate(segments):
+            if i in completed_indices:
+                continue
             set_job(job_id, stage="Translating into spoken Tamil and generating male voice",
                     progress=15 + int(75 * i / total),
                     message=f"Processing speech segment {i + 1} of {total}.")
             tamil = await translate_to_tamil(segment["text"])
             if not tamil.strip():
-                continue
+                raise RuntimeError(f"Translation returned empty Tamil for segment {i + 1}.")
             voice_path = str(Path(folder) / f"tamil_{i}.mp3")
             await asyncio.to_thread(create_voice, tamil, voice_path)
-            voiced.append({**segment, "translated_text": tamil.strip(), "path": voice_path})
-            set_job(job_id, progress=15 + int(75 * (i + 1) / total),
-                    message=f"Translated and voiced segment {i + 1} of {total}.")
+            item = {**segment, "translated_text": tamil.strip(), "path": voice_path,
+                    "segment_index": i, "speaker": "speaker_1"}
+            voiced.append(item)
+            set_job(job_id, voiced_segments=voiced,
+                    progress=15 + int(75 * (i + 1) / total),
+                    message=f"Translated and voiced segment {i + 1} of {total}; checkpoint saved.")
 
         if not voiced:
             raise ValueError("Tamil audio could not be generated from the detected speech.")
+        voiced.sort(key=lambda item: item.get("segment_index", 0))
         set_job(job_id, stage="Joining Tamil speech into one MP3", progress=93,
                 message="Combining the generated Tamil voice segments.")
         output = str(Path(folder) / "tamil-dubbed.mp3")
@@ -241,7 +282,7 @@ async def _process_audio_job(job_id: str) -> None:
                 output_path=output, output_type="audio")
     except Exception as exc:
         set_job(job_id, status="failed", stage="Failed", error=str(exc),
-                message="MP3 dubbing failed. Please try a shorter audio file.")
+                message="MP3 dubbing failed. Saved checkpoints are retained for diagnosis.")
         print(f"Audio job {job_id} failed: {type(exc).__name__}: {exc}")
 
 
