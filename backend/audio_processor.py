@@ -25,12 +25,17 @@ def transcribe_audio_in_chunks(
     duration = media_duration(audio_path)
     chunk_path = Path(work_folder) / "audio_chunk.wav"
     all_segments: list[dict] = list(existing_segments or [])
+    completed_chunks = {
+        int(item["_chunk_index"]) for item in all_segments
+        if item.get("_chunk_complete") and "_chunk_index" in item
+    }
     start = 0.0
     chunk_index = 0
     while start < duration:
         length = min(float(chunk_seconds), duration - start)
-        # Existing checkpoints contain only completed chunks. Skip those windows.
-        if chunk_index < len(all_segments) and all_segments[chunk_index].get("_chunk_complete"):
+        # Each completed window is explicitly marked; segment count is unrelated
+        # to chunk count because one window can contain zero, one, or many phrases.
+        if chunk_index in completed_chunks:
             start += length
             chunk_index += 1
             continue
@@ -40,15 +45,16 @@ def transcribe_audio_in_chunks(
         try:
             chunk_segments = [
                 {**segment, "start": segment["start"] + start,
-                 "end": segment["end"] + start}
+                 "end": segment["end"] + start, "_chunk_index": chunk_index}
                 for segment in transcribe_english(str(chunk_path))
             ]
-            # Store chunk boundaries so restart can skip already completed audio.
+            # Mark the final row for this window, including silent windows.
             if chunk_segments:
                 chunk_segments[-1]["_chunk_complete"] = True
             else:
                 chunk_segments = [{"start": start, "end": start + length,
-                                   "text": "", "_chunk_complete": True}]
+                                   "text": "", "_chunk_index": chunk_index,
+                                   "_chunk_complete": True}]
             all_segments.extend(chunk_segments)
             if on_chunk_complete:
                 on_chunk_complete(chunk_segments, chunk_index)
