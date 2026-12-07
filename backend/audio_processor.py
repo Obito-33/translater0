@@ -3,41 +3,65 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Callable
 
 from backend.video_processor import FFMPEG, media_duration, transcribe_english
 
 
 def _run(command: list[str]) -> str:
     result = subprocess.run(command, check=True, capture_output=True, text=True,
-                            timeout=3600)
+                            timeout=3600, env={"OMP_NUM_THREADS": "1"})
     return result.stdout
 
 
-def transcribe_audio_in_chunks(audio_path: str, work_folder: str,
-                               chunk_seconds: int = 120) -> list[dict]:
-    """Decode short mono WAV windows and transcribe them one at a time."""
+def transcribe_audio_in_chunks(
+    audio_path: str,
+    work_folder: str,
+    chunk_seconds: int = 120,
+    existing_segments: list[dict] | None = None,
+    on_chunk_complete: Callable[[list[dict], int], None] | None = None,
+) -> list[dict]:
+    """Transcribe short windows sequentially and checkpoint after every window."""
     duration = media_duration(audio_path)
     chunk_path = Path(work_folder) / "audio_chunk.wav"
-    all_segments: list[dict] = []
+    all_segments: list[dict] = list(existing_segments or [])
     start = 0.0
+    chunk_index = 0
     while start < duration:
         length = min(float(chunk_seconds), duration - start)
+        # Existing checkpoints contain only completed chunks. Skip those windows.
+        if chunk_index < len(all_segments) and all_segments[chunk_index].get("_chunk_complete"):
+            start += length
+            chunk_index += 1
+            continue
         _run([FFMPEG, "-y", "-threads", "1", "-ss", str(start), "-i", audio_path,
               "-t", str(length), "-vn", "-ac", "1", "-ar", "16000",
               "-c:a", "pcm_s16le", str(chunk_path)])
         try:
-            for segment in transcribe_english(str(chunk_path)):
-                all_segments.append({**segment, "start": segment["start"] + start,
-                                     "end": segment["end"] + start})
+            chunk_segments = [
+                {**segment, "start": segment["start"] + start,
+                 "end": segment["end"] + start}
+                for segment in transcribe_english(str(chunk_path))
+            ]
+            # Store chunk boundaries so restart can skip already completed audio.
+            if chunk_segments:
+                chunk_segments[-1]["_chunk_complete"] = True
+            else:
+                chunk_segments = [{"start": start, "end": start + length,
+                                   "text": "", "_chunk_complete": True}]
+            all_segments.extend(chunk_segments)
+            if on_chunk_complete:
+                on_chunk_complete(chunk_segments, chunk_index)
         finally:
             chunk_path.unlink(missing_ok=True)
         start += length
-    return all_segments
+        chunk_index += 1
+    return [segment for segment in all_segments if segment.get("text", "").strip()]
 
 
 def concatenate_dubbed_segments(segments: list[dict], output_path: str,
                                 work_folder: str) -> str:
-    """Join Tamil speech clips, retaining short natural pauses between phrases."""
+    """Join Tamil speech clips and preserve natural gaps between phrases."""
     folder = Path(work_folder)
     concat_file = folder / "tamil_concat.txt"
     silence_file = folder / "pause.mp3"
@@ -47,6 +71,9 @@ def concatenate_dubbed_segments(segments: list[dict], output_path: str,
     entries: list[Path] = []
     previous_end = 0.0
     for index, segment in enumerate(segments):
+        path = Path(segment["path"])
+        if not path.is_file() or path.stat().st_size < 100:
+            raise RuntimeError(f"Missing generated Tamil segment {index + 1}.")
         gap = max(0.0, float(segment["start"]) - previous_end)
         if gap >= 0.45:
             pause_path = folder / f"pause_{index}.mp3"
@@ -54,7 +81,7 @@ def concatenate_dubbed_segments(segments: list[dict], output_path: str,
                   str(min(gap, 2.5)), "-codec:a", "libmp3lame", "-q:a", "5",
                   str(pause_path)])
             entries.append(pause_path)
-        entries.append(Path(segment["path"]))
+        entries.append(path)
         previous_end = max(previous_end, float(segment["end"]))
 
     def quote(path: Path) -> str:
