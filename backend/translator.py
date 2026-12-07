@@ -125,7 +125,12 @@ async def translate_to_tamil(text: str) -> str:
     gemini_key = os.getenv("GEMINI_API_KEY")
 
     if provider in {"groq", "auto"} and groq_key:
-        return await _translate_with_groq(source, groq_key)
+        try:
+            return await _translate_with_groq(source, groq_key)
+        except Exception as groq_error:
+            if provider != "auto" or not gemini_key:
+                raise
+            print(f"Groq translation failed; trying Gemini fallback: {groq_error}")
     if provider == "groq" and not groq_key:
         raise RuntimeError("GROQ_API_KEY is missing. Add it to the Render environment.")
     if provider in {"gemini", "auto"} and gemini_key:
