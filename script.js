@@ -11,6 +11,7 @@ const downloadArea = document.getElementById("downloadArea");
 const downloadBtn = document.getElementById("downloadBtn");
 const errorMessage = document.getElementById("errorMessage");
 let activeJob = false;
+const VIDEO_JOB_STORAGE_KEY = "jesusTranslator.videoJobId";
 
 function showError(message) {
   errorMessage.textContent = message;
@@ -95,6 +96,7 @@ async function startTranslation() {
   updateProgress(0, "Preparing upload", "Connecting to the processing service...");
   try {
     const job = await startUpload(file);
+    localStorage.setItem(VIDEO_JOB_STORAGE_KEY, job.job_id);
     updateProgress(job.progress || 5, "Upload complete", job.message || "Processing is starting.");
     await monitorJob(job.job_id);
   } catch (error) {
@@ -120,6 +122,7 @@ const audioDownloadArea = document.getElementById("audioDownloadArea");
 const audioDownloadBtn = document.getElementById("audioDownloadBtn");
 const audioErrorMessage = document.getElementById("audioErrorMessage");
 let activeAudioJob = false;
+const AUDIO_JOB_STORAGE_KEY = "jesusTranslator.audioJobId";
 
 function showAudioError(message) {
   audioErrorMessage.textContent = message;
@@ -202,6 +205,7 @@ async function startAudioDubbing() {
   updateAudioProgress(0, "Preparing upload", "Connecting to the audio processing service...");
   try {
     const job = await startAudioUpload(file);
+    localStorage.setItem(AUDIO_JOB_STORAGE_KEY, job.job_id);
     updateAudioProgress(job.progress || 5, "Upload complete", job.message || "Audio processing is starting.");
     await monitorAudioJob(job.job_id);
   } catch (error) {
@@ -211,3 +215,27 @@ async function startAudioDubbing() {
   }
 }
 audioTranslateBtn.addEventListener("click", startAudioDubbing);
+
+
+// Restore in-progress job tracking after a page refresh or accidental tab close.
+// Job processing continues on the server; this only restores the progress UI.
+async function restoreSavedJobs() {
+  const videoJobId = localStorage.getItem(VIDEO_JOB_STORAGE_KEY);
+  if (videoJobId && !activeJob) {
+    setBusy(true);
+    updateProgress(5, "Reconnecting to video job", "Restoring the previous job status...");
+    try { await monitorJob(videoJobId); }
+    catch (error) { showError(error.message || "Could not restore the video job."); }
+    finally { setBusy(false); }
+  }
+
+  const audioJobId = localStorage.getItem(AUDIO_JOB_STORAGE_KEY);
+  if (audioJobId && !activeAudioJob) {
+    setAudioBusy(true);
+    updateAudioProgress(5, "Reconnecting to MP3 job", "Restoring the previous job status...");
+    try { await monitorAudioJob(audioJobId); }
+    catch (error) { showAudioError(error.message || "Could not restore the MP3 job."); }
+    finally { setAudioBusy(false); }
+  }
+}
+window.addEventListener("DOMContentLoaded", restoreSavedJobs);
