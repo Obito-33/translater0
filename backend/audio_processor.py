@@ -10,7 +10,7 @@ from backend.video_processor import FFMPEG, media_duration, transcribe_english
 
 def _run(command: list[str]) -> str:
     result = subprocess.run(command, check=True, capture_output=True, text=True,
-                            timeout=3600, env={"OMP_NUM_THREADS": "1"})
+                            timeout=3600, env={**__import__("os").environ, "OMP_NUM_THREADS": "1"})
     return result.stdout
 
 
