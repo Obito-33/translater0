@@ -10,15 +10,26 @@ from threading import Lock
 from typing import Any
 import uuid
 
-from faster_whisper import WhisperModel
+from faster_whisper import BatchedInferencePipeline, WhisperModel
+
+try:
+    import ctranslate2
+except ImportError:
+    ctranslate2 = None
 from backend.translator import translate_to_tamil
 from backend.voice import create_voice
 
 FFMPEG = os.getenv("FFMPEG_PATH", "ffmpeg")
 FFPROBE = os.getenv("FFPROBE_PATH", "ffprobe")
-MODEL_SIZE = os.getenv("WHISPER_MODEL", "tiny")
+MODEL_SIZE = os.getenv("WHISPER_MODEL", "tiny.en")
+WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "auto").lower()
+WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "auto").lower()
+WHISPER_CPU_THREADS = max(1, int(os.getenv("WHISPER_CPU_THREADS", "2")))
+WHISPER_BATCH_SIZE = max(0, int(os.getenv("WHISPER_BATCH_SIZE", "0")))
 AUDIO_CHUNK_SECONDS = max(60, int(os.getenv("AUDIO_CHUNK_SECONDS", "120")))
 _model: WhisperModel | None = None
+_transcriber: Any = None
+_active_batch_size = 1
 _model_lock = Lock()
 
 
@@ -34,19 +45,70 @@ def media_duration(path: str | Path) -> float:
     return float(output.strip())
 
 
-def transcribe_english(audio_path: str) -> list[dict[str, Any]]:
-    global _model
+def _get_transcriber() -> tuple[Any, int]:
+    global _model, _transcriber, _active_batch_size
     with _model_lock:
-        if _model is None:
-            _model = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8",
-                                  cpu_threads=1, num_workers=1)
-        model = _model
-    segments, _ = model.transcribe(
-        audio_path, language="en", vad_filter=True, beam_size=1, best_of=1,
-        condition_on_previous_text=False, temperature=0
-    )
+        if _transcriber is not None:
+            return _transcriber, _active_batch_size
+        device = WHISPER_DEVICE
+        if device == "auto":
+            try:
+                device = "cuda" if ctranslate2 and ctranslate2.get_cuda_device_count() > 0 else "cpu"
+            except Exception:
+                device = "cpu"
+        compute = WHISPER_COMPUTE_TYPE
+        if compute == "auto":
+            compute = "float16" if device == "cuda" else "int8"
+        try:
+            _model = WhisperModel(MODEL_SIZE, device=device, compute_type=compute,
+                                  cpu_threads=WHISPER_CPU_THREADS, num_workers=1)
+        except Exception:
+            if WHISPER_DEVICE != "auto" or device != "cuda":
+                raise
+            print("CUDA Whisper initialization failed; falling back to CPU/int8.")
+            device, compute = "cpu", "int8"
+            _model = WhisperModel(MODEL_SIZE, device=device, compute_type=compute,
+                                  cpu_threads=WHISPER_CPU_THREADS, num_workers=1)
+        batch_size = WHISPER_BATCH_SIZE or (8 if device == "cuda" else 1)
+        _transcriber = BatchedInferencePipeline(model=_model) if batch_size > 1 else _model
+        _active_batch_size = batch_size
+        print(f"Whisper ready: model={MODEL_SIZE}, device={device}, batch={batch_size}")
+        return _transcriber, batch_size
+
+
+def transcribe_english(audio_path: str) -> list[dict[str, Any]]:
+    transcriber, batch_size = _get_transcriber()
+    options = dict(language="en", vad_filter=True, beam_size=1, best_of=1,
+                   condition_on_previous_text=False, temperature=0)
+    if isinstance(transcriber, BatchedInferencePipeline):
+        options["batch_size"] = batch_size
+    segments, _ = transcriber.transcribe(audio_path, **options)
     return [{"start": float(s.start), "end": float(s.end), "text": s.text.strip()}
             for s in segments if s.text.strip()]
+
+
+def group_speech_segments(segments: list[dict[str, Any]], max_gap: float = 1.1,
+                          max_duration: float = 14.0, max_chars: int = 420
+                          ) -> list[dict[str, Any]]:
+    """Join nearby phrases to reduce translation/TTS calls while keeping timestamps."""
+    grouped: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for segment in segments:
+        text = " ".join(str(segment.get("text", "")).split())
+        if not text:
+            continue
+        start, end = float(segment["start"]), float(segment["end"])
+        can_join = current is not None and start - current["end"] <= max_gap
+        combined = f"{current['text']} {text}" if can_join else text
+        if not can_join or end - current["start"] > max_duration or len(combined) > max_chars:
+            if current:
+                grouped.append(current)
+            current = {"start": start, "end": end, "text": text}
+        else:
+            current["end"], current["text"] = end, combined
+    if current:
+        grouped.append(current)
+    return grouped
 
 
 def transcribe_video_in_chunks(video_path: str, work_folder: str,
@@ -126,10 +188,15 @@ def combine_tamil_audio_with_video(video_path: str, segments: list[dict[str, Any
             timeline.writeframesraw(silence[:frames * sample_width])
             remaining -= frames
 
+    video_codec = _run([FFPROBE, "-v", "error", "-select_streams", "v:0",
+                        "-show_entries", "stream=codec_name", "-of", "csv=p=0",
+                        video_path]).strip().splitlines()[0].lower()
+    video_options = (["-c:v", "copy"] if video_codec == "h264" else
+                     ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
+                      "-pix_fmt", "yuv420p"])
     _run([FFMPEG, "-y", "-threads", "1", "-i", video_path, "-i", timeline_path,
-          "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-preset", "ultrafast",
-          "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
-          "-t", str(duration), "-movflags", "+faststart", output_path])
+          "-map", "0:v:0", "-map", "1:a:0", *video_options, "-c:a", "aac",
+          "-b:a", "128k", "-t", str(duration), "-movflags", "+faststart", output_path])
 
     streams = _run([FFPROBE, "-v", "error", "-show_entries", "stream=codec_type",
                     "-of", "csv=p=0", output_path]).splitlines()

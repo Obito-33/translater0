@@ -42,7 +42,7 @@ async def generate_tamil_voice(text: str, output_file: str) -> str:
                 communicate = edge_tts.Communicate(
                     text=cleaned_text,
                     voice=voice,
-                    rate="-10%",
+                    rate=os.getenv("TAMIL_TTS_RATE", "+5%"),
                     pitch="+0Hz",
                 )
                 await asyncio.wait_for(communicate.save(str(temporary)), timeout=90)

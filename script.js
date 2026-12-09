@@ -64,7 +64,7 @@ function startUpload(file) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function monitorJob(jobId) {
-  for (let attempt = 0; attempt < 900; attempt++) {
+  for (let attempt = 0; attempt < 2880; attempt++) {
     const response = await fetch(API_BASE + "/api/jobs/" + encodeURIComponent(jobId));
     let data = {};
     try { data = await response.json(); } catch {}
@@ -78,9 +78,9 @@ async function monitorJob(jobId) {
       return;
     }
     if (data.status === "failed") throw new Error(data.error || data.message || "Video processing failed.");
-    await sleep(2000);
+    await sleep(5000);
   }
-  throw new Error("Processing exceeded the 30-minute wait limit. Check the Render service logs.");
+  throw new Error("Processing exceeded the 4-hour wait limit. Check the Render service logs.");
 }
 
 async function startTranslation() {
@@ -89,7 +89,7 @@ async function startTranslation() {
   downloadArea.classList.add("hidden");
   const file = fileInput.files && fileInput.files[0];
   if (!file) return showError("Choose a video file first.");
-  if (file.size > 200 * 1024 * 1024) return showError("This file exceeds the 200 MB upload limit.");
+  if (file.size > 1024 * 1024 * 1024) return showError("This file exceeds the 1024 MB upload limit.");
   if (!permissionCheck.checked) return showError("Confirm that you own the video or have permission to translate it.");
   setBusy(true);
   updateProgress(0, "Preparing upload", "Connecting to the processing service...");
@@ -139,7 +139,7 @@ function setAudioBusy(busy) {
   audioFileInput.disabled = busy;
   audioPermissionCheck.disabled = busy;
   audioTranslateBtn.innerHTML = busy
-    ? "✦ Processing your MP3..."
+    ? "✦ Processing your audio..."
     : '<span>✦</span> Dub MP3 into Tamil <span class="btn-arrow">→</span>';
 }
 function startAudioUpload(file) {
@@ -152,7 +152,7 @@ function startAudioUpload(file) {
     request.upload.addEventListener("progress", event => {
       if (event.lengthComputable) {
         const percent = Math.round((event.loaded / event.total) * 10);
-        updateAudioProgress(percent, "Uploading MP3",
+        updateAudioProgress(percent, "Uploading audio",
           Math.round(event.loaded / 1024 / 1024) + " MB uploaded");
       }
     });
@@ -160,18 +160,18 @@ function startAudioUpload(file) {
       let data = {};
       try { data = JSON.parse(request.responseText); } catch {}
       if (request.status < 200 || request.status >= 300) {
-        reject(new Error(data.detail || "The MP3 upload failed."));
+        reject(new Error(data.detail || "The Audio upload failed."));
       } else if (!data.job_id) {
         reject(new Error("The server did not return an audio job ID."));
       } else resolve(data);
     });
     request.addEventListener("error", () => reject(new Error("Could not connect to the audio server.")));
-    request.addEventListener("abort", () => reject(new Error("The MP3 upload was cancelled.")));
+    request.addEventListener("abort", () => reject(new Error("The Audio upload was cancelled.")));
     request.send(form);
   });
 }
 async function monitorAudioJob(jobId) {
-  for (let attempt = 0; attempt < 1800; attempt++) {
+  for (let attempt = 0; attempt < 2880; attempt++) {
     const response = await fetch(API_BASE + "/api/jobs/" + encodeURIComponent(jobId));
     let data = {};
     try { data = await response.json(); } catch {}
@@ -185,18 +185,18 @@ async function monitorAudioJob(jobId) {
       return;
     }
     if (data.status === "failed") throw new Error(data.error || data.message || "MP3 dubbing failed.");
-    await sleep(3000);
+    await sleep(5000);
   }
-  throw new Error("Audio processing exceeded the 90-minute browser wait window. Check the Render service logs.");
+  throw new Error("Audio processing exceeded the 4-hour browser wait window. Check the Render service logs.");
 }
 async function startAudioDubbing() {
   if (activeAudioJob || activeJob) return;
   audioErrorMessage.classList.add("hidden");
   audioDownloadArea.classList.add("hidden");
   const file = audioFileInput.files && audioFileInput.files[0];
-  if (!file) return showAudioError("Choose an English MP3 file first.");
-  if (!file.name.toLowerCase().endsWith(".mp3")) return showAudioError("Please choose an MP3 file.");
-  if (file.size > 200 * 1024 * 1024) return showAudioError("This MP3 exceeds the 200 MB upload limit.");
+  if (!file) return showAudioError("Choose an English audio file first.");
+  if (!/\.(mp3|m4a|wav|flac|aac|ogg|opus|webm)$/i.test(file.name)) return showAudioError("Choose MP3, M4A, WAV, FLAC, AAC, OGG, OPUS, or WebM audio.");
+  if (file.size > 200 * 1024 * 1024) return showAudioError("This audio exceeds the 1024 MB upload limit.");
   if (!audioPermissionCheck.checked) return showAudioError("Confirm that you own the audio or have permission to translate it.");
   setAudioBusy(true);
   updateAudioProgress(0, "Preparing upload", "Connecting to the audio processing service...");

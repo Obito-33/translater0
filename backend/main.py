@@ -19,20 +19,24 @@ from starlette.background import BackgroundTask
 from backend.translator import translate_to_tamil
 from backend.video_processor import (
     combine_tamil_audio_with_video, create_video_workspace,
-    transcribe_video_in_chunks,
+    group_speech_segments, transcribe_video_in_chunks,
 )
 from backend.audio_processor import transcribe_audio_in_chunks, concatenate_dubbed_segments
 from backend.voice import create_voice
 
 TEMP_ROOT = Path(os.getenv("TEMP_DIR", "/tmp/jesus-translator"))
 TEMP_ROOT.mkdir(parents=True, exist_ok=True)
-MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "200")) * 1024 * 1024
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "1024")) * 1024 * 1024
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv"}
 ALLOWED_MIME = {"video/mp4", "video/quicktime", "video/webm", "video/x-matroska",
                 "application/octet-stream"}
+ALLOWED_AUDIO_EXTENSIONS = {".mp3", ".m4a", ".wav", ".flac", ".aac", ".ogg", ".opus", ".webm"}
 ALLOWED_AUDIO_MIME = {"audio/mpeg", "audio/mp3", "audio/x-mpeg", "audio/mpeg3",
-                      "audio/x-mpeg-3", "application/octet-stream"}
-MAX_AUDIO_UPLOAD_BYTES = int(os.getenv("MAX_AUDIO_UPLOAD_MB", "200")) * 1024 * 1024
+                      "audio/x-mpeg-3", "audio/mp4", "audio/x-m4a", "audio/wav",
+                      "audio/x-wav", "audio/flac", "audio/aac", "audio/ogg",
+                      "audio/opus", "audio/webm", "application/octet-stream"}
+DUB_CONCURRENCY = max(1, min(4, int(os.getenv("DUB_CONCURRENCY", "2"))))
+MAX_AUDIO_UPLOAD_BYTES = int(os.getenv("MAX_AUDIO_UPLOAD_MB", "1024")) * 1024 * 1024
 jobs: dict[str, dict] = {}
 jobs_lock = Lock()
 processing_lock = asyncio.Semaphore(1)
@@ -156,6 +160,42 @@ async def translate_and_voice(request: TranslationRequest):
         raise HTTPException(status_code=502, detail=f"Translation or voice generation failed: {exc}")
 
 
+
+
+async def _translate_and_voice_segments(job_id: str, segments: list[dict], folder: str,
+                                        progress_start: int, progress_span: int) -> list[dict]:
+    """Translate and synthesize small waves concurrently, preserving timeline order."""
+    voiced: list[dict] = []
+    total = len(segments)
+    for offset in range(0, total, DUB_CONCURRENCY):
+        batch = segments[offset:offset + DUB_CONCURRENCY]
+
+        async def process(index: int, segment: dict) -> dict | None:
+            tamil = (await translate_to_tamil(segment["text"])).strip()
+            if not tamil:
+                return None
+            voice_path = str(Path(folder) / f"tamil_{index}.mp3")
+            await asyncio.to_thread(create_voice, tamil, voice_path)
+            return {**segment, "translated_text": tamil, "path": voice_path}
+
+        set_job(job_id, stage="Translating and generating Tamil voice",
+                progress=progress_start + int(progress_span * offset / max(total, 1)),
+                message=f"Processing grouped speech {offset + 1}–{min(offset + len(batch), total)} of {total}.")
+        results = await asyncio.gather(
+            *(process(offset + i, segment) for i, segment in enumerate(batch)),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+            if result:
+                voiced.append(result)
+        finished = min(offset + len(batch), total)
+        set_job(job_id, progress=progress_start + int(progress_span * finished / max(total, 1)),
+                message=f"Translated and voiced {finished} of {total} grouped speech sections.")
+    return voiced
+
+
 async def run_job(job_id: str) -> None:
     # One active transcode protects the small CPU/memory budget of a single instance.
     async with processing_lock:
@@ -167,26 +207,14 @@ async def _process_job(job_id: str) -> None:
     source = jobs[job_id]["input_path"]
     try:
         set_job(job_id, status="processing", stage="Transcribing English in small chunks", progress=10,
-                message="Processing audio in short chunks to reduce memory usage.")
+                message="Using memory-conscious speech recognition for the video.")
         segments = await asyncio.to_thread(transcribe_video_in_chunks, source, folder, 120)
+        segments = group_speech_segments(segments)
         if not segments:
             raise ValueError("No English speech was detected in this video.")
-
-        total = len(segments)
-        voiced = []
-        for i, segment in enumerate(segments):
-            set_job(job_id, stage="Translating and generating Tamil voice",
-                    progress=40 + int(45 * i / total),
-                    message=f"Translating speech segment {i + 1} of {total}.")
-            tamil = await translate_to_tamil(segment["text"])
-            if not tamil.strip():
-                continue
-            voice_path = str(Path(folder) / f"tamil_{i}.mp3")
-            await asyncio.to_thread(create_voice, tamil, voice_path)
-            voiced.append({**segment, "translated_text": tamil.strip(), "path": voice_path})
-            set_job(job_id, progress=40 + int(45 * (i + 1) / total),
-                    message=f"Translated and voiced segment {i + 1} of {total}.")
-
+        voiced = await _translate_and_voice_segments(job_id, segments, folder, 40, 45)
+        if not voiced:
+            raise ValueError("Tamil audio could not be generated from the detected speech.")
         set_job(job_id, stage="Combining audio and video", progress=88)
         output = str(Path(folder) / "tamil-dubbed.mp4")
         await asyncio.to_thread(combine_tamil_audio_with_video, source, voiced, output)
@@ -195,9 +223,8 @@ async def _process_job(job_id: str) -> None:
                 output_path=output)
     except Exception as exc:
         set_job(job_id, status="failed", stage="Failed", error=str(exc),
-                message="Video processing failed. Your uploaded source is retained temporarily; please try a shorter clip.")
+                message="Video processing failed. Try again, use a smaller upload, or run it on a computer with more memory.")
         print(f"Job {job_id} failed: {type(exc).__name__}: {exc}")
-
 
 
 async def run_audio_job(job_id: str) -> None:
@@ -210,26 +237,12 @@ async def _process_audio_job(job_id: str) -> None:
     source = jobs[job_id]["input_path"]
     try:
         set_job(job_id, status="processing", stage="Transcribing English audio",
-                progress=10, message="Splitting the MP3 into short chunks to limit memory use.")
+                progress=10, message="Splitting audio into short chunks to limit memory use.")
         segments = await asyncio.to_thread(transcribe_audio_in_chunks, source, folder, 120)
+        segments = group_speech_segments(segments)
         if not segments:
-            raise ValueError("No English speech was detected in this MP3.")
-
-        voiced = []
-        total = len(segments)
-        for i, segment in enumerate(segments):
-            set_job(job_id, stage="Translating into spoken Tamil and generating male voice",
-                    progress=15 + int(75 * i / total),
-                    message=f"Processing speech segment {i + 1} of {total}.")
-            tamil = await translate_to_tamil(segment["text"])
-            if not tamil.strip():
-                continue
-            voice_path = str(Path(folder) / f"tamil_{i}.mp3")
-            await asyncio.to_thread(create_voice, tamil, voice_path)
-            voiced.append({**segment, "translated_text": tamil.strip(), "path": voice_path})
-            set_job(job_id, progress=15 + int(75 * (i + 1) / total),
-                    message=f"Translated and voiced segment {i + 1} of {total}.")
-
+            raise ValueError("No English speech was detected in this audio.")
+        voiced = await _translate_and_voice_segments(job_id, segments, folder, 15, 75)
         if not voiced:
             raise ValueError("Tamil audio could not be generated from the detected speech.")
         set_job(job_id, stage="Joining Tamil speech into one MP3", progress=93,
@@ -241,7 +254,7 @@ async def _process_audio_job(job_id: str) -> None:
                 output_path=output, output_type="audio")
     except Exception as exc:
         set_job(job_id, status="failed", stage="Failed", error=str(exc),
-                message="MP3 dubbing failed. Please try a shorter audio file.")
+                message="Audio dubbing failed. Try again, use a smaller upload, or run it on a computer with more memory.")
         print(f"Audio job {job_id} failed: {type(exc).__name__}: {exc}")
 
 
@@ -253,18 +266,21 @@ async def create_audio_job(background_tasks: BackgroundTasks,
         raise HTTPException(status_code=400, detail="Confirm that you own this audio or have permission to translate it.")
     filename = Path(file.filename or "").name
     extension = Path(filename).suffix.lower()
-    if extension != ".mp3" or (file.content_type or "").lower() not in ALLOWED_AUDIO_MIME:
-        raise HTTPException(status_code=400, detail="Upload an MP3 audio file.")
+    content_type = (file.content_type or "").lower()
+    if extension not in ALLOWED_AUDIO_EXTENSIONS or (
+        content_type not in ALLOWED_AUDIO_MIME and not content_type.startswith("audio/")
+    ):
+        raise HTTPException(status_code=400, detail="Upload MP3, M4A, WAV, FLAC, AAC, OGG, OPUS, or WebM audio.")
     remove_expired_jobs()
     job_id, folder = create_video_workspace(str(TEMP_ROOT))
-    input_path = str(Path(folder) / "source.mp3")
+    input_path = str(Path(folder) / f"source{extension}")
     size = 0
     try:
         with open(input_path, "wb") as out:
             while chunk := await file.read(1024 * 1024):
                 size += len(chunk)
                 if size > MAX_AUDIO_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail=f"MP3 exceeds the {MAX_AUDIO_UPLOAD_BYTES // (1024 * 1024)} MB upload limit.")
+                    raise HTTPException(status_code=413, detail=f"Audio exceeds the {MAX_AUDIO_UPLOAD_BYTES // (1024 * 1024)} MB upload limit.")
                 out.write(chunk)
     except Exception:
         shutil.rmtree(folder, ignore_errors=True)
@@ -273,7 +289,7 @@ async def create_audio_job(background_tasks: BackgroundTasks,
         await file.close()
 
     job = {"job_id": job_id, "status": "queued", "stage": "Upload complete",
-           "progress": 5, "message": "MP3 received and queued.", "error": None,
+           "progress": 5, "message": "Audio received and queued.", "error": None,
            "download_url": None, "folder": folder, "input_path": input_path,
            "created_at": time.time(), "output_type": "audio"}
     with jobs_lock:
